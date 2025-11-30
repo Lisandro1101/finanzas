@@ -30,3 +30,20 @@ export interface ChartData {
   name: string;
   value: number;
 }
+
+export interface BillReminder {
+  id: string;
+  title: string;
+  amount: number;
+  dueDate: string; // ISO date string
+  isPaid: boolean;
+}
+
+export interface Notification {
+  id: string;
+  title: string;
+  message: string;
+  type: 'WARNING' | 'INFO' | 'CRITICAL';
+  read: boolean;
+  date: string;
+}

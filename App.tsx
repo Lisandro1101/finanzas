@@ -1,30 +1,139 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { Dashboard } from './components/Dashboard';
-import { Transaction, TransactionType, Category } from './types';
-import { Plus, Wallet, LayoutGrid } from 'lucide-react';
+import { Transaction, TransactionType, Category, Notification, BillReminder } from './types';
+import { Plus, Wallet, LayoutGrid, Settings } from 'lucide-react';
 import { MPConnect } from './components/MPConnect';
 import { AIChat } from './components/AIChat';
+import { NotificationCenter } from './components/NotificationCenter';
+import { SettingsModal } from './components/SettingsModal';
 import { autoCategorize } from './services/geminiService';
 
 const App: React.FC = () => {
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [showAddModal, setShowAddModal] = useState(false);
   const [showMPModal, setShowMPModal] = useState(false);
+  const [showSettingsModal, setShowSettingsModal] = useState(false);
   
-  // New Transaction State
+  // Notification & Settings State
+  const [notifications, setNotifications] = useState<Notification[]>([]);
+  const [budget, setBudget] = useState<number>(50000); // Default example budget
+  const [bills, setBills] = useState<BillReminder[]>([
+    {
+      id: 'default-1',
+      title: 'Internet Fibra',
+      amount: 2500,
+      dueDate: new Date(Date.now() + 86400000).toISOString().split('T')[0], // Tomorrow
+      isPaid: false
+    }
+  ]);
+
+  // New Transaction Form State
   const [amount, setAmount] = useState('');
   const [description, setDescription] = useState('');
   const [type, setType] = useState<TransactionType>(TransactionType.EXPENSE);
   const [category, setCategory] = useState<Category>(Category.OTHER);
   const [isAutoCategorizing, setIsAutoCategorizing] = useState(false);
 
-  // Auto-categorize effect when description changes significantly
+  // --- LOGIC: Notifications System ---
+
+  // 1. Check Budget Limits
+  useEffect(() => {
+    if (budget <= 0) return;
+
+    const currentMonthExpenses = transactions
+      .filter(t => t.type === TransactionType.EXPENSE && new Date(t.date).getMonth() === new Date().getMonth())
+      .reduce((sum, t) => sum + t.amount, 0);
+
+    const ratio = currentMonthExpenses / budget;
+
+    // Check if we already have an active warning for this month to avoid spamming
+    const hasBudgetWarning = notifications.some(n => 
+      n.type === 'WARNING' && n.title.includes('Presupuesto') && !n.read
+    );
+    const hasBudgetCritical = notifications.some(n => 
+      n.type === 'CRITICAL' && n.title.includes('Presupuesto') && !n.read
+    );
+
+    if (ratio > 1.0 && !hasBudgetCritical) {
+      addNotification({
+        title: '¡Presupuesto Excedido!',
+        message: `Has gastado $${currentMonthExpenses.toFixed(0)}, superando tu límite de $${budget}.`,
+        type: 'CRITICAL'
+      });
+    } else if (ratio > 0.8 && ratio <= 1.0 && !hasBudgetWarning && !hasBudgetCritical) {
+      addNotification({
+        title: 'Alerta de Presupuesto',
+        message: `Has consumido el ${(ratio * 100).toFixed(0)}% de tu presupuesto mensual.`,
+        type: 'WARNING'
+      });
+    }
+  }, [transactions, budget]);
+
+  // 2. Check Upcoming Bills
+  useEffect(() => {
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+
+    bills.forEach(bill => {
+      if (bill.isPaid) return;
+
+      const dueDate = new Date(bill.dueDate + 'T00:00:00'); // Ensure local time parsing
+      const diffTime = dueDate.getTime() - today.getTime();
+      const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
+
+      // Check if we already have a notification for this bill
+      const hasNotification = notifications.some(n => n.message.includes(bill.title) && !n.read);
+
+      if (!hasNotification) {
+        if (diffDays === 0) {
+          addNotification({
+            title: 'Vencimiento Hoy',
+            message: `La factura de ${bill.title} ($${bill.amount}) vence hoy.`,
+            type: 'WARNING'
+          });
+        } else if (diffDays > 0 && diffDays <= 3) {
+          addNotification({
+            title: 'Vencimiento Próximo',
+            message: `La factura de ${bill.title} vence en ${diffDays} días.`,
+            type: 'INFO'
+          });
+        } else if (diffDays < 0) {
+           addNotification({
+            title: 'Factura Vencida',
+            message: `La factura de ${bill.title} venció hace ${Math.abs(diffDays)} días.`,
+            type: 'CRITICAL'
+          });
+        }
+      }
+    });
+  }, [bills]);
+
+  const addNotification = (notif: Omit<Notification, 'id' | 'date' | 'read'>) => {
+    setNotifications(prev => [
+      {
+        id: Date.now().toString() + Math.random(),
+        date: new Date().toISOString(),
+        read: false,
+        ...notif
+      },
+      ...prev
+    ]);
+  };
+
+  const handleMarkAsRead = (id: string) => {
+    setNotifications(prev => prev.map(n => n.id === id ? { ...n, read: true } : n));
+  };
+
+  const handleClearNotifications = () => {
+    setNotifications([]);
+  };
+
+  // --- LOGIC: Auto Categorize ---
   useEffect(() => {
     const timer = setTimeout(async () => {
       if (description.length > 3 && !showMPModal) {
         setIsAutoCategorizing(true);
         const suggested = await autoCategorize(description);
-        // Map string back to Enum if possible
         const enumKey = Object.keys(Category).find(key => Category[key as keyof typeof Category] === suggested);
         if (enumKey) {
             setCategory(Category[enumKey as keyof typeof Category]);
@@ -34,6 +143,8 @@ const App: React.FC = () => {
     }, 1000);
     return () => clearTimeout(timer);
   }, [description, showMPModal]);
+
+  // --- Handlers ---
 
   const handleAddTransaction = (e: React.FormEvent) => {
     e.preventDefault();
@@ -57,7 +168,11 @@ const App: React.FC = () => {
   };
 
   const handleMPImport = (imported: Transaction[]) => {
-    setTransactions(prev => [...imported, ...prev]); // Add to top
+    setTransactions(prev => [...imported, ...prev]);
+  };
+
+  const handleToggleBillPaid = (id: string) => {
+    setBills(prev => prev.map(b => b.id === id ? { ...b, isPaid: !b.isPaid } : b));
   };
 
   return (
@@ -70,12 +185,30 @@ const App: React.FC = () => {
               <div className="bg-indigo-600 p-2 rounded-lg text-white">
                 <LayoutGrid size={20} />
               </div>
-              <span className="font-bold text-xl tracking-tight">Finanzas Inteligentes</span>
+              <span className="font-bold text-xl tracking-tight hidden sm:block">Finanzas Inteligentes</span>
+              <span className="font-bold text-xl tracking-tight sm:hidden">Finanzas</span>
             </div>
             <div className="flex items-center gap-3">
+              
+              <NotificationCenter 
+                notifications={notifications} 
+                onMarkAsRead={handleMarkAsRead}
+                onClearAll={handleClearNotifications}
+              />
+              
+              <button 
+                onClick={() => setShowSettingsModal(true)}
+                className="p-2 text-slate-500 hover:bg-slate-100 rounded-full transition-colors"
+                title="Configuración"
+              >
+                <Settings size={20} />
+              </button>
+
+              <div className="h-6 w-px bg-slate-200 mx-1 hidden sm:block"></div>
+
               <button 
                 onClick={() => setShowMPModal(true)}
-                className="hidden sm:flex items-center gap-2 px-4 py-2 text-sm font-medium text-[#009ee3] bg-blue-50 hover:bg-blue-100 rounded-full transition-colors"
+                className="hidden lg:flex items-center gap-2 px-4 py-2 text-sm font-medium text-[#009ee3] bg-blue-50 hover:bg-blue-100 rounded-full transition-colors"
               >
                 <Wallet size={16} />
                 Conectar Mercado Pago
@@ -192,6 +325,18 @@ const App: React.FC = () => {
       {showMPModal && (
         <MPConnect onClose={() => setShowMPModal(false)} onImport={handleMPImport} />
       )}
+
+      {/* Settings Modal */}
+      <SettingsModal 
+        isOpen={showSettingsModal}
+        onClose={() => setShowSettingsModal(false)}
+        budget={budget}
+        onSaveBudget={(val) => { setBudget(val); setShowSettingsModal(false); }}
+        bills={bills}
+        onAddBill={(bill) => setBills([...bills, bill])}
+        onDeleteBill={(id) => setBills(bills.filter(b => b.id !== id))}
+        onToggleBillPaid={handleToggleBillPaid}
+      />
 
       {/* AI Chat */}
       <AIChat transactions={transactions} />
